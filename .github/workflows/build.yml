@@ -182,7 +182,7 @@ jobs:
           done
           ls -lh "$GITHUB_WORKSPACE/release_files/"
 
-            - name: 11. 自动发布固件至 GitHub Releases
+      - name: 11. 自动发布固件至 GitHub Releases
         uses: softprops/action-gh-release@v2
         with:
           tag_name: xr30-emmc-${{ github.event.inputs.branch_name || 'openwrt-25.12' }}-${{ github.run_number }}
@@ -192,4 +192,3 @@ jobs:
             - **源码版本**：ImmortalWrt 官方纯净版 `${{ github.event.inputs.branch_name || 'openwrt-25.12' }}`
             - **设备型号**：`CMCC XR30 eMMC version`
             - **包含功能**：开源无线驱动、磁盘管理 (`luci-app-diskman`)、网络共享 (`luci-app-samba4`)、BT/PT 下载 (`luci-app-transmission`)
-
