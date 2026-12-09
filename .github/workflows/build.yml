@@ -164,8 +164,7 @@ jobs:
       - name: 9. 开始编译 XR30 单机型开源驱动固件
         working-directory: ./openwrt
         run: |
-          sed -i 's/download-ci-llvm=true/download-ci-llvm=false/g' feeds/packages/lang/rust/Makefile || true
-          env -u CI -u GITHUB_ACTIONS make -j$(nproc)
+          env -u CI -u GITHUB_ACTIONS make -j$(nproc) || env -u CI -u GITHUB_ACTIONS make -j1 V=s
 
       - name: 10. 整理并重命名 XR30 固件包
         working-directory: ./openwrt
