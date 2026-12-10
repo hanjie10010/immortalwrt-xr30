@@ -7,6 +7,16 @@ on:
         description: 'chasey-dev 仓库分支名 (默认 25.12)'
         required: true
         default: '25.12'
+      only_build_toolchain:
+        description: '仅生成/更新闭源永久工具链缓存（不发布固件，避免重复成品）'
+        type: boolean
+        required: false
+        default: false
+      force_rebuild_toolchain:
+        description: '是否强制重新编译并覆盖闭源永久工具链缓存'
+        type: boolean
+        required: false
+        default: false
 
 jobs:
   build:
@@ -18,14 +28,20 @@ jobs:
       - name: 1. 检出当前仓库
         uses: actions/checkout@v4
 
-      - name: 2. 安装编译环境依赖
+      - name: 2. 安装编译环境依赖并深度清理磁盘空间
         run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo swapoff -a
+          sudo rm -f /mnt/swapfile
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL \
+                      /usr/share/swift /usr/local/julia* /usr/local/share/powershell /usr/local/share/chromium \
+                      /opt/microsoft /var/lib/docker /usr/share/doc /usr/share/man
+          sudo apt-get clean
           sudo apt-get update -y
           sudo apt-get install -y build-essential clang flex bison g++ gawk \
             gcc-multilib g++-multilib gettext git libncurses-dev libssl-dev \
             python3-setuptools python3-dev rsync unzip zlib1g-dev file wget \
             curl cpio qemu-utils squashfs-tools zstd device-tree-compiler swig time
+          df -h
 
       - name: 3. 拉取 chasey-dev 闭源驱动源码
         run: |
@@ -40,13 +56,14 @@ jobs:
           sed -i 's/CMCC RAX3000M/CMCC XR30 eMMC version/g' target/linux/mediatek/dts/mt7981b-cmcc-rax3000m*.dts
           sed -i 's/CMCC RAX3000M/CMCC XR30 eMMC version/g' target/linux/mediatek/image/filogic.mk
 
-      - name: 5. 更新并安装软件源 (Feeds)
+      - name: 5. 更新并安装软件源 (Feeds) 并修复 Rust 404
         working-directory: ./openwrt
         run: |
           ./scripts/feeds update -a
           ./scripts/feeds install -a
-
-      - name: 6. 生成 XR30 单机型闭源驱动 + 常用插件底层 + NAS 配置
+          sed -i 's/download-ci-llvm=true/download-ci-llvm=false/g' feeds/packages/lang/rust/Makefile || true
+          sed -i 's/download-ci-llvm = true/download-ci-llvm = false/g' feeds/packages/lang/rust/Makefile || true
+      - name: 6. 生成 XR30 单机型闭源驱动 + 全套常用插件底层 + NAS 配置
         working-directory: ./openwrt
         run: |
           cp defconfig/mt7981-ax3000.config .config
@@ -72,15 +89,52 @@ jobs:
           CONFIG_PACKAGE_kmod-nft-socket=y
           CONFIG_PACKAGE_kmod-nft-nat=y
           CONFIG_PACKAGE_kmod-nft-fib=y
+          CONFIG_PACKAGE_kmod-nft-fullcone=y
+          CONFIG_PACKAGE_kmod-nf-nat=y
+          CONFIG_PACKAGE_kmod-nf-conntrack=y
+          CONFIG_PACKAGE_kmod-nf-conntrack6=y
           CONFIG_PACKAGE_kmod-inet-diag=y
           CONFIG_PACKAGE_kmod-netlink-diag=y
+          CONFIG_PACKAGE_iptables-nft=y
+          CONFIG_PACKAGE_ip6tables-nft=y
           CONFIG_PACKAGE_ipset=y
           CONFIG_PACKAGE_ip-full=y
           CONFIG_PACKAGE_chinadns-ng=y
+          # CONFIG_PACKAGE_dnsmasq is not set
+          CONFIG_PACKAGE_dnsmasq-full=y
           CONFIG_PACKAGE_ca-bundle=y
           CONFIG_PACKAGE_ca-certificates=y
           CONFIG_PACKAGE_curl=y
           CONFIG_PACKAGE_unzip=y
+          CONFIG_PACKAGE_ruby=y
+          CONFIG_PACKAGE_ruby-yaml=y
+
+          # Docker 纯底层虚拟网桥内核（无主体程序）
+          CONFIG_PACKAGE_kmod-veth=y
+          CONFIG_PACKAGE_kmod-br-netfilter=y
+          CONFIG_PACKAGE_kmod-ikconfig=y
+          CONFIG_PACKAGE_kmod-fs-btrfs=y
+          CONFIG_PACKAGE_kmod-fs-overlayfs=y
+          CONFIG_PACKAGE_kmod-dm=y
+          CONFIG_PACKAGE_kmod-dummy=y
+
+          # USB 共享网络与打印机纯底层驱动（无主体程序）
+          CONFIG_PACKAGE_kmod-usb-net=y
+          CONFIG_PACKAGE_kmod-usb-net-rndis=y
+          CONFIG_PACKAGE_kmod-usb-net-cdc-ether=y
+          CONFIG_PACKAGE_kmod-usb-net-cdc-ncm=y
+          CONFIG_PACKAGE_kmod-usb-net-qmi-wwan=y
+          CONFIG_PACKAGE_kmod-usb-net-cdc-mbim=y
+          CONFIG_PACKAGE_kmod-usb-serial=y
+          CONFIG_PACKAGE_kmod-usb-serial-option=y
+          CONFIG_PACKAGE_kmod-usb-printer=y
+
+          # 多线多拨与 SQM 流控纯底层内核（无主体程序）
+          CONFIG_PACKAGE_kmod-macvlan=y
+          CONFIG_PACKAGE_kmod-nf-conntrack-netlink=y
+          CONFIG_PACKAGE_kmod-sched-cake=y
+          CONFIG_PACKAGE_kmod-sched-core=y
+          CONFIG_PACKAGE_kmod-ifb=y
 
           # 磁盘管理 (DiskMan) 及全兼容文件系统与编码
           CONFIG_PACKAGE_luci-app-diskman=y
@@ -111,7 +165,6 @@ jobs:
           CONFIG_PACKAGE_transmission-web-control=y
           EOF
           make defconfig
-
       - name: 7. 启用 dl 源码下载缓存加速
         uses: actions/cache@v4
         with:
@@ -121,19 +174,87 @@ jobs:
             closewrt-dl-${{ github.event.inputs.branch_name || '25.12' }}-
             closewrt-dl-
 
+      - name: 7.5 检测并还原 GitHub Releases 闭源永久工具链缓存
+        id: toolchain_cache
+        working-directory: ./openwrt
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          BRANCH="${{ github.event.inputs.branch_name || '25.12' }}"
+          TAG="toolchain-cache-closewrt-${BRANCH}"
+          CURRENT_HASH=$(cat toolchain/Makefile tools/Makefile | sha256sum | awk '{print $1}')
+          echo "CURRENT_HASH=${CURRENT_HASH}" >> $GITHUB_OUTPUT
+          echo "CACHE_TAG=${TAG}" >> $GITHUB_OUTPUT
+
+          if [ "${{ github.event.inputs.force_rebuild_toolchain }}" == "true" ]; then
+            echo "已勾选强制重建闭源工具链，跳过缓存还原"
+            echo "CACHE_HIT=false" >> $GITHUB_OUTPUT
+            exit 0
+          fi
+
+          if gh release view "$TAG" -R "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release download "$TAG" -R "${{ github.repository }}" -p "toolchain.sha256" -p "toolchain-cache.tar.zst*" -D /tmp/ --clobber || true
+            if [ -f "/tmp/toolchain.sha256" ] && ls /tmp/toolchain-cache.tar.zst* >/dev/null 2>&1; then
+              REMOTE_HASH=$(cat /tmp/toolchain.sha256)
+              if [ "$CURRENT_HASH" == "$REMOTE_HASH" ]; then
+                echo "命中闭源永久工具链缓存！正在高速解压..."
+                cat /tmp/toolchain-cache.tar.zst* | tar -I "zstd -d -T0" -xf - -C .
+                rm -f /tmp/toolchain-cache.tar.zst* /tmp/toolchain.sha256
+                echo "CACHE_HIT=true" >> $GITHUB_OUTPUT
+                exit 0
+              fi
+            fi
+          fi
+          echo "未找到闭源永久工具链缓存，准备从头编译"
+          echo "CACHE_HIT=false" >> $GITHUB_OUTPUT
+
       - name: 8. 预下载并清理残缺源码包
         working-directory: ./openwrt
         run: |
           make download -j8
           find dl -size -1024c -exec rm -f {} \;
           make download -j4
-
-      - name: 9. 开始编译 XR30 单机型闭源驱动固件
+      - name: 9. 开始编译 XR30 单机型闭源驱动固件（或仅编译工具链）
         working-directory: ./openwrt
         run: |
-          make -j$(nproc)
+          if [ "${{ github.event.inputs.only_build_toolchain }}" == "true" ]; then
+            echo "====== 已开启仅生成闭源工具链模式，跳过固件与插件编译 ======"
+            make tools/install -j$(nproc)
+            make toolchain/install -j$(nproc)
+          else
+            make -j$(nproc) > build.log 2>&1 || {
+              echo "====== 编译出错，自动单线程重试并输出最后 50 行报错 ======"
+              make -j1 V=s >> build.log 2>&1
+              tail -n 50 build.log
+              exit 1
+            }
+          fi
+          rm -rf build.log build_dir/target-*/host/rustc-*
+          df -h
 
-      - name: 10. 整理并重命名 XR30 固件包
+      - name: 9.5 打包新闭源工具链并上传至 GitHub Releases (永久保存)
+        if: steps.toolchain_cache.outputs.CACHE_HIT != 'true' || github.event.inputs.force_rebuild_toolchain == 'true'
+        working-directory: ./openwrt
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "正在使用 zstd 多线程打包闭源工具链目录（自动按 1800MB 分卷防止超 2GB）..."
+          tar -I "zstd -T0 -9" -cf - \
+            staging_dir/toolchain-* \
+            staging_dir/host* \
+            build_dir/host* | split -b 1800M - /tmp/toolchain-cache.tar.zst.
+          echo "${{ steps.toolchain_cache.outputs.CURRENT_HASH }}" > /tmp/toolchain.sha256
+          ls -lh /tmp/toolchain-cache.tar.zst*
+
+          TAG="${{ steps.toolchain_cache.outputs.CACHE_TAG }}"
+          if ! gh release view "$TAG" -R "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release create "$TAG" -R "${{ github.repository }}" --title "闭源永久工具链缓存 (${{ github.event.inputs.branch_name || '25.12' }})" --notes "自动生成的闭源 OpenWrt 交叉编译工具链缓存，请勿手动删除。"
+          fi
+          gh release upload "$TAG" -R "${{ github.repository }}" /tmp/toolchain-cache.tar.zst* /tmp/toolchain.sha256 --clobber
+          rm -f /tmp/toolchain-cache.tar.zst* /tmp/toolchain.sha256
+
+      - name: 10. 整理并重命名 XR30 闭源固件包
+        if: github.event.inputs.only_build_toolchain != 'true'
         working-directory: ./openwrt
         run: |
           mkdir -p "$GITHUB_WORKSPACE/release_files"
@@ -145,7 +266,8 @@ jobs:
           done
           ls -lh "$GITHUB_WORKSPACE/release_files/"
 
-      - name: 11. 自动发布固件至 GitHub Releases
+      - name: 11. 自动发布闭源固件至 GitHub Releases
+        if: github.event.inputs.only_build_toolchain != 'true'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: xr30-emmc-closewrt-${{ github.event.inputs.branch_name || '25.12' }}-${{ github.run_number }}
@@ -154,4 +276,4 @@ jobs:
           body: |
             - **源码版本**：`chasey-dev/immortalwrt-mt798x-rebase` (`${{ github.event.inputs.branch_name || '25.12' }}`)
             - **目标机型**：仅编译 `CMCC XR30 eMMC version`（已剔除小闪存机型防溢出）
-            - **内置功能**：MTK 闭源 Wi-Fi 与 HWNAT 硬件加速、常用代理/组网底层内核模块、DiskMan、Samba4、Transmission
+            - **内置功能**：MTK 闭源 Wi-Fi 与 HWNAT 硬件加速、常用代理/组网/Docker/USB/SQM 底层内核模块、DiskMan、Samba4、Transmission
