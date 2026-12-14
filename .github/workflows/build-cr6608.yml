@@ -50,17 +50,16 @@ jobs:
           REPO="immortalwrt/immortalwrt.git"
           git clone --depth 1 -b ${{ github.event.inputs.branch_name || 'v24.10.4' }} "${PROTO}://${HOST}/${REPO}" openwrt
 
-      - name: 4. 添加 PassWall2 源并安装软件源 (Feeds)
+            - name: 4. 添加 PassWall2 源并安装软件源 (Feeds)
         working-directory: ./openwrt
         run: |
-          sed -i '$a src-git passwall_packages https://github.com' feeds.conf.default
-          sed -i '$a src-git passwall2 https://github.com' feeds.conf.default
           ./scripts/feeds update -a
-          ./scripts/feeds install -a -f -p passwall_packages
-          ./scripts/feeds install -a -f -p passwall2
           ./scripts/feeds install -a
+          git clone --depth 1 https://github.com package/passwall-packages
+          git clone --depth 1 https://github.com package/passwall2
           sed -i 's/download-ci-llvm=true/download-ci-llvm=false/g' feeds/packages/lang/rust/Makefile || true
           sed -i 's/download-ci-llvm = true/download-ci-llvm = false/g' feeds/packages/lang/rust/Makefile || true
+
 
       - name: 5. 生成 CR6608 单机型开源驱动 + PassWall2 + 轻量共享配置
         working-directory: ./openwrt
