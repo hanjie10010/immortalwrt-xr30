@@ -1,12 +1,12 @@
-name: Build ImmortalWrt 25.12 (Open-Source) for CMCC XR30 eMMC
+name: Build ImmortalWrt 25.12.2 (Open-Source) for CMCC XR30 eMMC
 
 on:
   workflow_dispatch:
     inputs:
       branch_name:
-        description: 'ImmortalWrt 官方仓库分支名 (默认 openwrt-25.12)'
+        description: 'ImmortalWrt 官方仓库分支名或正式版标签 (默认 v25.12.2)'
         required: true
-        default: 'openwrt-25.12'
+        default: 'v25.12.2'
       only_build_toolchain:
         description: '仅生成/更新永久工具链缓存（不发布固件，避免重复成品）'
         type: boolean
@@ -48,20 +48,21 @@ jobs:
           PROTO="https"
           HOST="github.com"
           REPO="immortalwrt/immortalwrt.git"
-          git clone --depth 1 -b ${{ github.event.inputs.branch_name || 'openwrt-25.12' }} "${PROTO}://${HOST}/${REPO}" openwrt
+          git clone --depth 1 -b ${{ github.event.inputs.branch_name || 'v25.12.2' }} "${PROTO}://${HOST}/${REPO}" openwrt
 
       - name: 4. 修改底层设备树型号为 CMCC XR30 eMMC version
         working-directory: ./openwrt
         run: |
-          sed -i 's/CMCC RAX3000M/CMCC XR30 eMMC version/g' target/linux/mediatek/dts/mt7981b-cmcc-rax3000m*.dts target/linux/mediatek/image/filogic.mk
+          find target/linux/mediatek -type f \( -name "mt7981b-cmcc-rax3000m*.dts" -o -name "filogic.mk" \) \
+            -exec sed -i 's/CMCC RAX3000M/CMCC XR30 eMMC version/g' {} +
 
       - name: 5. 更新并安装软件源 (Feeds) 并修复 Rust 404
         working-directory: ./openwrt
         run: |
           ./scripts/feeds update -a
           ./scripts/feeds install -a
-          sed -i 's/download-ci-llvm=true/download-ci-llvm=false/g' feeds/packages/lang/rust/Makefile
-          sed -i 's/download-ci-llvm = true/download-ci-llvm = false/g' feeds/packages/lang/rust/Makefile
+          sed -i 's/download-ci-llvm=true/download-ci-llvm=false/g' feeds/packages/lang/rust/Makefile || true
+          sed -i 's/download-ci-llvm = true/download-ci-llvm = false/g' feeds/packages/lang/rust/Makefile || true
 
       - name: 6. 生成 XR30 单机型开源驱动 + 常用插件底层 + NAS 配置
         working-directory: ./openwrt
@@ -161,14 +162,13 @@ jobs:
           CONFIG_PACKAGE_transmission-web-control=y
           EOF
           make defconfig
-
       - name: 7. 启用 dl 源码下载缓存加速
         uses: actions/cache@v4
         with:
           path: openwrt/dl
-          key: openwrt-dl-${{ github.event.inputs.branch_name || 'openwrt-25.12' }}-${{ hashFiles('openwrt/.config') }}
+          key: openwrt-dl-${{ github.event.inputs.branch_name || 'v25.12.2' }}-${{ hashFiles('openwrt/.config') }}
           restore-keys: |
-            openwrt-dl-${{ github.event.inputs.branch_name || 'openwrt-25.12' }}-
+            openwrt-dl-${{ github.event.inputs.branch_name || 'v25.12.2' }}-
             openwrt-dl-
 
       - name: 7.5 检测并还原 GitHub Releases 永久工具链缓存
@@ -177,7 +177,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          BRANCH="${{ github.event.inputs.branch_name || 'openwrt-25.12' }}"
+          BRANCH="${{ github.event.inputs.branch_name || 'v25.12.2' }}"
           TAG="toolchain-cache-${BRANCH}"
           CURRENT_HASH=$(cat toolchain/Makefile tools/Makefile | sha256sum | awk '{print $1}')
           echo "CURRENT_HASH=${CURRENT_HASH}" >> $GITHUB_OUTPUT
@@ -204,6 +204,7 @@ jobs:
           fi
           echo "未找到永久工具链缓存，准备检测 7 天内临时缓存或从头编译"
           echo "CACHE_HIT=false" >> $GITHUB_OUTPUT
+
       - name: 7.6 临时蹭用 7 天内旧缓存加速首次转存
         if: steps.toolchain_cache.outputs.CACHE_HIT != 'true'
         uses: actions/cache/restore@v4
@@ -212,9 +213,9 @@ jobs:
             openwrt/staging_dir/toolchain-*
             openwrt/staging_dir/host*
             openwrt/build_dir/host*
-          key: openwrt-toolchain-${{ github.event.inputs.branch_name || 'openwrt-25.12' }}-${{ hashFiles('openwrt/toolchain/Makefile', 'openwrt/tools/Makefile') }}
+          key: openwrt-toolchain-${{ github.event.inputs.branch_name || 'v25.12.2' }}-${{ hashFiles('openwrt/toolchain/Makefile', 'openwrt/tools/Makefile') }}
           restore-keys: |
-            openwrt-toolchain-${{ github.event.inputs.branch_name || 'openwrt-25.12' }}-
+            openwrt-toolchain-${{ github.event.inputs.branch_name || 'v25.12.2' }}-
             openwrt-toolchain-
 
       - name: 8. 预下载并清理残缺源码包
@@ -258,7 +259,7 @@ jobs:
 
           TAG="${{ steps.toolchain_cache.outputs.CACHE_TAG }}"
           if ! gh release view "$TAG" -R "${{ github.repository }}" >/dev/null 2>&1; then
-            gh release create "$TAG" -R "${{ github.repository }}" --title "永久工具链缓存 (${{ github.event.inputs.branch_name || 'openwrt-25.12' }})" --notes "自动生成的 OpenWrt 交叉编译工具链缓存，请勿手动删除。"
+            gh release create "$TAG" -R "${{ github.repository }}" --title "永久工具链缓存 (${{ github.event.inputs.branch_name || 'v25.12.2' }})" --notes "自动生成的 OpenWrt 交叉编译工具链缓存，请勿手动删除。"
           fi
           gh release upload "$TAG" -R "${{ github.repository }}" /tmp/toolchain-cache.tar.zst* /tmp/toolchain.sha256 --clobber
           rm -f /tmp/toolchain-cache.tar.zst* /tmp/toolchain.sha256
@@ -280,10 +281,10 @@ jobs:
         if: github.event.inputs.only_build_toolchain != 'true'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: xr30-emmc-${{ github.event.inputs.branch_name || 'openwrt-25.12' }}-${{ github.run_number }}
-          name: CMCC XR30 eMMC 纯净 NAS 版 (${{ github.event.inputs.branch_name || 'openwrt-25.12' }})
+          tag_name: xr30-emmc-${{ github.event.inputs.branch_name || 'v25.12.2' }}-${{ github.run_number }}
+          name: CMCC XR30 eMMC 纯净 NAS 版 (${{ github.event.inputs.branch_name || 'v25.12.2' }})
           files: ${{ github.workspace }}/release_files/*
           body: |
-            - **源码版本**：ImmortalWrt 官方纯净版 `${{ github.event.inputs.branch_name || 'openwrt-25.12' }}`
+            - **源码版本**：ImmortalWrt 官方纯净版 `${{ github.event.inputs.branch_name || 'v25.12.2' }}`
             - **设备型号**：`CMCC XR30 eMMC version`
             - **包含功能**：开源无线驱动、磁盘管理（`luci-app-diskman`）、网络共享（`luci-app-samba4`）、BT/PT 下载（`luci-app-transmission`）
